@@ -1,5 +1,7 @@
 # Operational State Monitoring on washing machines (LARCO): quickstart
 
+> **New to Newton?** [Request a free 14-day trial](https://www.archetypeai.io/try-newton?utm_source=github&utm_campaign=free-trial&utm_content=operational-state-monitoring-agent-example-larco-quickstart&utm_medium=readme) to get an API key. No credit card needed.
+
 > This is the quickstart version of the
 > [full LARCO example](https://github.com/archetypeai/operational-state-monitoring-agent-example-larco) (all 199 cycles, a
 > baseline, a 16-trial search), referred to below as "the full example".
