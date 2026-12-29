@@ -1,22 +1,33 @@
-"""Archetype AI platform helpers, stdlib only (adapted from the Volve example's run_osm_example.py).
+"""Archetype AI platform helpers, on the official python client
+(https://github.com/archetypeai/python-client, `pip install archetypeai`).
 
 Reads ATAI_API_KEY and ATAI_API_ENDPOINT from .env. Every platform surface
 lives under one versionless /api prefix: <endpoint>/api/agents/... for the
 Agents API, <endpoint>/api/files for uploads.
 """
-import http.client
 import json
 import os
 import re
 import sys
+import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
-import uuid
+
+import requests
+from archetypeai import ApiError, ArchetypeAI
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TERMINAL = {"completed", "failed", "canceled", "cancelled"}   # the platform spells it "cancelled"
+_CLIENT = None
+
+
+def client():
+    """One client per run. `agent_skills` tells the platform these calls come from the agent
+    skills and their examples."""
+    global _CLIENT
+    if _CLIENT is None:
+        _CLIENT = ArchetypeAI(os.environ["ATAI_API_KEY"], api_endpoint=api_base(), client="agent_skills")
+    return _CLIENT
 
 
 def load_dotenv(path=os.path.join(ROOT, ".env")):
@@ -79,34 +90,35 @@ def agents():
     return f"{api_base()}/agents"
 
 
-def request(method, url, body=None, idempotent=None):
-    """JSON request. GETs and DELETEs retry through brief outages, and so do POSTs marked
-    idempotent (cancel, stop, a serving query); other POSTs never retry, since a repeated
-    create could make a second object that nothing records."""
-    retry = method in ("GET", "HEAD", "DELETE") if idempotent is None else idempotent
-    data = json.dumps(body).encode() if body is not None else None
+def call(method, *args, idempotent=False, **kwargs):
+    """Call a client method through outages longer than the client's own 3 attempts (up to 10
+    min). A create that may have been applied is never sent again, since a repeat could make a
+    second object that nothing records, unless the caller marks it idempotent (cancel, stop, a
+    serving query, an upload). A refusal raises RuntimeError with its status, e.g. "(404)"."""
+    what = getattr(method, "__qualname__", str(method))
     delay, waited = 5, 0
     while True:
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Authorization", f"Bearer {os.environ['ATAI_API_KEY']}")
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return json.loads(resp.read() or b"null")
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")
-            if not retry or e.code not in (502, 503, 504) or waited >= 600:
-                raise RuntimeError(f"{method} {url} failed ({e.code}): {detail}") from None
-            reason = f"HTTP {e.code}"
-        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
-            if not retry or waited >= 600:
-                raise
-            reason = str(getattr(e, "reason", e))
-        print(f"  {method} {url} unavailable ({reason}); retrying in {delay}s", file=sys.stderr)
+            return method(*args, **kwargs)
+        except ApiError as e:
+            outage = e.status_code is None or e.status_code in (502, 503, 504)
+            if not outage or waited >= 600 or (e.may_have_succeeded and not idempotent):
+                raise RuntimeError(f"{what} failed ({e.status_code}): {e}") from None
+            print(f"  {what} unavailable ({str(e)[:200]}); retrying in {delay}s", file=sys.stderr)
         time.sleep(delay)
         waited += delay
         delay = min(delay * 2, 60)
+
+
+def request(method, url, body=None, idempotent=False):
+    """One call by its URL, as the platform's HTTP docs write it, through the client's own
+    request helpers (its key, tag and retries)."""
+    api = client().agents.sessions                # any of the client's APIs carries the helpers
+    if method == "GET":
+        return call(api.requests_get, url)
+    if method == "DELETE":
+        return call(api.requests_delete, url)
+    return call(api.post_json, url, {} if body is None else body, idempotent=idempotent)
 
 
 PROJECT = "OSM LARCO quickstart"
@@ -135,13 +147,13 @@ def base_blueprint(out, source="osm", log=print):
         sys.exit(f"{path} is from {state.get('endpoint')}, a different deployment from {api_base()}: move it aside")
     state["endpoint"] = api_base()
     if "project" not in state:
-        found = [p for p in request("GET", f"{api_base()}/projects?limit=1000")["data"] if p["name"] == PROJECT]
+        found = [p for p in list_all(client().projects.list) if p["name"] == PROJECT]
         state["project"] = found[0]["id"] if found else request(
             "POST", f"{api_base()}/projects", body={"name": PROJECT, "description": "Operational State Monitoring agent on LARCO washing-machine states"})["id"]
         json.dump(state, open(path, "w"), indent=1)
         log(f"project {state['project']} ({PROJECT})")
     if "base" not in state:
-        found = [bp for bp in request("GET", f"{agents()}/blueprints?project_id={state['project']}&key={BASE_KEY}")["data"]
+        found = [bp for bp in list_all(client().agents.blueprints.list, project_id=state["project"], key=BASE_KEY)
                  if bp["blueprint_key"] == BASE_KEY]   # never a blueprint promoted from it
         if found:
             bp = found[0]
@@ -157,7 +169,7 @@ def base_blueprint(out, source="osm", log=print):
 def _wait_for(kind, obj_id, want, waiting, timeout_s=600, every_s=3, exit=True):
     t0 = time.time()
     while True:
-        obj = request("GET", lifecycle_url(kind, obj_id))
+        obj = call(getattr(client().agents, kind).get, obj_id)
         if obj["status"] == want:
             return obj
         if obj["status"] != waiting or time.time() - t0 > timeout_s:
@@ -172,8 +184,7 @@ def create_package(blueprint_id, name):
     blueprint and the models it resolves to (the Omega encoder, the fitted kNN) and carries no
     values: it runs the blueprint exactly as promoted. Record its id before `package_ready`, so
     a build that fails or is interrupted can still be deleted."""
-    return request("POST", lifecycle_url("packages"),
-                   body={"blueprint_ids": [blueprint_id], "target": {"kind": "platform"}, "name": name})
+    return call(client().agents.packages.create, blueprint_id, name=name)
 
 
 def package_ready(package_id):
@@ -204,7 +215,7 @@ def deploy(package_id, kind):
     """Deploy a ready package as `batch` (ready at once) or `serving` (the agent placed on a worker
     and loaded, usually within seconds; it holds the worker until stopped). It starts
     `deploying`: record its id before `deployment_ready`."""
-    return request("POST", lifecycle_url("deployments"), body={"package_id": package_id, "kind": kind})
+    return call(client().agents.deployments.create, package_id, kind=kind)
 
 
 def deployment_ready(deployment_id):
@@ -214,10 +225,8 @@ def deployment_ready(deployment_id):
 def open_session(deployment_id, file_ids=None):
     """A batch session over `file_ids` (one output per input), or a serving session, queried at
     /sessions/{id}/query once `running`, when none are given."""
-    body = {"deployment_id": deployment_id}
-    if file_ids:
-        body["connectors"] = {"source": [{"type": "file", "id": f, "format": "csv"} for f in file_ids]}
-    return request("POST", lifecycle_url("sessions"), body=body)
+    source = [{"type": "file", "id": f, "format": "csv"} for f in file_ids] if file_ids else None
+    return call(client().agents.sessions.create, deployment_id, source=source)
 
 
 def wait_running(session_id):
@@ -227,67 +236,88 @@ def wait_running(session_id):
 def end(kind, obj_id):
     """Cancel a session still going, or stop a deployment still up, then delete it; a package is
     deleted as it is. An id already gone counts as done."""
+    api = getattr(client().agents, kind)
     try:
-        obj = request("GET", lifecycle_url(kind, obj_id))
+        obj = call(api.get, obj_id)
         if kind == "sessions" and obj["status"] not in TERMINAL:
-            request("POST", lifecycle_url(kind, obj_id) + "/cancel", body={}, idempotent=True)
+            call(api.cancel, obj_id, idempotent=True)
         if kind == "deployments" and obj["status"] not in ("stopped", "failed"):
-            request("POST", lifecycle_url(kind, obj_id) + "/stop", body={}, idempotent=True)
-        request("DELETE", lifecycle_url(kind, obj_id))
+            call(api.stop, obj_id, idempotent=True)
+        call(api.delete, obj_id)
     except RuntimeError as e:
         if "(404)" not in str(e):
             raise
 
 
-def result_url(ref):
-    """A session result's `ref` is a root path, `/api/files/<fil_…>/content`, or an absolute URL:
-    resolve it against the deployment root, not against .../api."""
-    return ref if ref.startswith("http") else api_base().removesuffix("/api") + ref
+def list_all(list_fn, *args, **filters):
+    """Every item of a paged list. The cursor is opaque: pass it back as is."""
+    items, after = [], None
+    while True:
+        page = call(list_fn, *args, limit=1000, after=after, **filters)
+        items += page.get("data") or []
+        if not page.get("has_more"):
+            return items
+        after = page["next_cursor"]
+
+
+def results(session_id):
+    """A batch session's outputs, one per input file."""
+    return list_all(client().agents.sessions.get_results, session_id)
+
+
+def read_result(ref):
+    """A result file's text. Its `ref` is a root path, `/api/files/<fil_…>/content`, resolved
+    against the deployment root, not against .../api, or a presigned URL, which takes no key."""
+    if ref.startswith("http"):
+        resp = requests.get(ref, timeout=600)
+        resp.raise_for_status()
+    else:
+        resp = call(client().files.local.requests_download, api_base().removesuffix("/api") + ref)
+    return resp.content.decode("utf-8", errors="replace")
 
 
 def upload_file(path, rename=None):
-    """POST a file to /api/files as multipart/form-data; returns the platform's JSON (with file_id)."""
-    boundary = uuid.uuid4().hex
-    with open(path, "rb") as f:
-        content = f.read()
-    body = b"".join([
-        f"--{boundary}\r\n".encode(),
-        f'Content-Disposition: form-data; name="file"; filename="{rename or os.path.basename(path)}"\r\n'.encode(),
-        b"Content-Type: text/csv\r\n\r\n", content, f"\r\n--{boundary}--\r\n".encode(),
-    ])
-    req = urllib.request.Request(f"{api_base()}/files", data=body, method="POST")
-    req.add_header("Authorization", f"Bearer {os.environ['ATAI_API_KEY']}")
-    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-    # Retried through brief network or gateway outages (a DNS blip failed a whole search once).
-    # A retry after a lost response can leave an unused copy of the file on the platform; harmless.
-    delay, waited = 5, 0
-    while True:
+    """Upload a file as `rename` (default its own name). The client uploads under the path's own
+    name, so another name goes through a link; the same name again replaces the file."""
+    def send(p):
+        return call(client().files.local.upload, p, idempotent=True)
+    if rename in (None, os.path.basename(path)):
+        return send(path)
+    with tempfile.TemporaryDirectory() as d:
+        link = os.path.join(d, rename)
+        os.symlink(os.path.abspath(path), link)
+        return send(link)
+
+
+def derive(source, values, key, name, description, log=print):
+    """{id, key} of a blueprint that is `source`'s promoted document with `values` changed, created
+    in its project: the same fitted kNN, nothing refitted. Only for values the fit doesn't read
+    (output_embeddings). It takes a developer or admin key. None where creating is refused (403,
+    as on the free trial), so the caller refits instead. One already under `key` is reused."""
+    src = request("GET", f"{agents()}/blueprints/{source['id']}")
+    doc = {k: v for k, v in src["document"].items() if k != "blueprint_id"}
+    doc.update(values={**doc["values"], **values}, name=name, description=description)
+    found = [bp for bp in list_all(client().agents.blueprints.list, project_id=src["project_id"], key=key)
+             if bp["blueprint_key"] == key]
+    if found:
+        bp = request("GET", f"{agents()}/blueprints/{found[0]['id']}")      # a list carries no documents
+        if any(bp["document"][k] != doc[k] for k in ("models", "values")):
+            sys.exit(f"{key} ({bp['id']}) has other values or runs another kNN than {source['key']}: delete it first")
+        log(f"reusing {key} ({bp['id']})")
+    else:
         try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")
-            if e.code not in (502, 503, 504) or waited >= 600:
-                raise RuntimeError(f"upload of {path} failed ({e.code}): {detail}") from None
-            reason = f"HTTP {e.code}"
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
-            if waited >= 600:
+            bp = call(client().agents.blueprints.create, key, document=doc, project_id=src["project_id"])
+        except RuntimeError as e:
+            if "(403)" not in str(e):
                 raise
-            reason = str(getattr(e, "reason", e))
-        print(f"  upload of {os.path.basename(path)} unavailable ({reason}); retrying in {delay}s", file=sys.stderr)
-        time.sleep(delay)
-        waited += delay
-        delay = min(delay * 2, 60)
+            log(f"creating a blueprint is refused here, refitting instead: {str(e)[:200]}")
+            return None
+        log(f"created {key} ({bp['id']}): {source['key']}'s kNN, " + ", ".join(f"{k} {v}" for k, v in values.items()))
+    return {"id": bp["id"], "key": key}
 
 
 def list_trials(opt_id):
-    trials, cursor = [], ""
-    while True:
-        page = request("GET", f"{agents()}/optimizations/{opt_id}/trials?limit=1000{cursor}")
-        trials += page["data"]
-        if not page.get("has_more"):
-            return trials
-        cursor = f"&after={page['next_cursor']}"
+    return list_all(client().agents.optimizations.list_trials, opt_id)
 
 
 def wait_optimization(opt_id, label="", every_s=30, log=print):

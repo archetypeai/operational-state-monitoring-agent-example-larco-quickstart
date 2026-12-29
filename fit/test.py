@@ -25,7 +25,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai import TERMINAL, agents, api_base, load_dotenv, request, same_deployment, trial_setting  # noqa: E402
+from atai import TERMINAL, agents, api_base, list_trials, load_dotenv, request, same_deployment, trial_setting  # noqa: E402
 from optimize import OUT, ROLES, log, upload_all  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prep"))
@@ -99,7 +99,7 @@ def main():
 
     if "model" in state:
         opt, tid = state["model"]["optimization"], state["model"]["trial"]
-        trial = next(t for t in request("GET", f"{agents()}/optimizations/{opt}/trials")["data"] if t["id"] == tid)
+        trial = next(t for t in list_trials(opt) if t["id"] == tid)
     else:
         opt, trial = chosen_trial(args.trial)
         state["model"] = {"optimization": opt, "trial": trial["id"]}

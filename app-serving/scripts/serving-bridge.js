@@ -111,6 +111,7 @@ async function api(method, p, body) {
 		method,
 		headers: {
 			Authorization: `Bearer ${KEY}`,
+			'X-Atai-Client': 'agent_skills',
 			...(body ? { 'Content-Type': 'application/json' } : {})
 		},
 		body: body ? JSON.stringify(body) : undefined,

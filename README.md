@@ -49,7 +49,7 @@ flowchart LR
   b --> k["package"]
   k --> db["deployment: batch"] --> sb["session(s) over the files<br/>Stage 6"]
   k --> ds["deployment: serving"] --> ss["a session, <code>/query</code><br/>Stage 8"]
-  b -. "Stage 9: 1-trial optimization,<br/>embeddings on" .-> e["embeddings blueprint"] --> ek["package → batch sessions (library view)<br/>package → serving session (the app)"]
+  b -. "Stage 9: the same kNN,<br/>embeddings on" .-> e["embeddings blueprint"] --> ek["package → batch sessions (library view)<br/>package → serving session (the app)"]
 ```
 
 - **Skip Stages 0–3:** the role files are in the repo, packed in Git LFS
@@ -121,7 +121,7 @@ git clone https://github.com/archetypeai/operational-state-monitoring-agent-exam
 cd operational-state-monitoring-agent-example-larco-quickstart
 python3 -m venv .venv
 source .venv/bin/activate          # every later command assumes this
-pip install -r requirements.txt    # numpy, pandas, pyarrow, scipy
+pip install -r requirements.txt    # numpy, pandas, pyarrow, scipy, the official python client
 cp .env.example .env               # then set ATAI_API_KEY (needed from Stage 4 on)
 ```
 
@@ -157,9 +157,11 @@ Then one default changes, and the script says so when it starts:
 | 9 `fit/library_embeddings.py` | 4 sessions at once | 3 at a time | 3 jobs at once |
 
 **What it gives** (ours, 2026-11-06, through bundles and agent runs; evals and agent runs on
-GPU; on CPU, 2026-10-31, the same numbers took about 1.5 hours). This version's Stages 6, 8
-and 9 haven't been run on the free trial yet: check that it serves the new calls first
-(`GET /api/agents/sessions?limit=1` answers 200, not 404):
+GPU; on CPU, 2026-10-31, the same numbers took about 1.5 hours). This version ran there on
+2026-12-28 through packages and sessions, Stages 4–9 with the app left out and Stage 8 on the
+first 40 windows of each cycle, with the same test and delivery scores: 6 min for
+Stage 4, 4 for Stage 5, 5 for Stage 6, 10 for Stage 9's library view (4 of them the refit),
+and a 308 ms median a query:
 
 | stage | free trial | production |
 |---|---|---|
@@ -325,6 +327,9 @@ finished trial and a ranking by macro-F1. Ours:
   #2   w=512  step=512  k=31  cosine uniform  completed macro-F1 0.7980  fill 0.99  wash 0.89  spin 0.59  drain 0.72  windows 2,448
 ```
 
+On 2026-12-28 k 5 scored 0.8297, on production and on the free trial alike: one `spin`
+window of the 2,448 now reads as `drain`.
+
 Here k = 5 wins, unlike the full example (k 31). This library has 200 windows per
 state at 512 / 512, not 800, so a smaller neighbourhood fits it better.
 **Writes:** `fit/out/optimize_<optimization id>.json`.
@@ -338,7 +343,7 @@ python fit/test.py --background                  # log fit/out/test.log
 1. **Promote** the best trial from Stage 4 to a blueprint in the project, under the
    platform's key, `larco-qs-otr_<trial>` (the trial's id makes it unique per run): its
    setting and fitted kNN become a reusable model. `--trial otr_…` picks another trial;
-   `--blueprint-key` chooses the key, which needs the admin role.
+   `--blueprint-key` chooses the key, which can take the admin role.
 2. **Upload** the 3 test cycles.
 3. **Evaluate** them **once** with the Evals API, which scores the blueprint
    on files it has never seen. Ours took 3 minutes (the full example's evals
@@ -498,9 +503,11 @@ embedding space and a log of state changes.
   embeddings, which an agent returns only when its blueprint has
   `output_embeddings: true`, and Stage 5's has it off (a delivery with it on is
   far larger). A bundle could switch it on for one run; a package has no values,
-  so `fit/library_embeddings.py` first makes a blueprint with it on: a 1-trial
-  optimization in the project at Stage 5's trial's point, then promoted. Its kNN is
-  refitted, but embeddings depend only on the encoder and the windowing.
+  so `fit/library_embeddings.py` first makes a blueprint with it on, created
+  from Stage 5's document: the same kNN, in seconds. The free trial can't create
+  blueprints, so there it is a 1-trial optimization at Stage 5's trial's point,
+  promoted: its kNN is refitted, but embeddings depend only on the encoder and the
+  windowing.
 - **`fit/library_embeddings.py`:** the model is a registry artifact, so the library
   it compares windows with can't be read back. This runs the 4 library files
   through the embeddings blueprint in batch (a package, one batch deployment, a
@@ -567,6 +574,14 @@ Macro-F1 is the mean of the four states' F1 scores, so each state counts equally
 Earlier runs through packages and sessions, with an org-admin key and with a member key,
 each in its own project, gave the same numbers at every stage.
 
+On 2026-12-28 Stages 4–9 ran again through the official python client, on production and on
+the free trial. The test, every delivered state and the delivery score were the same;
+validation at k 5 came out at 0.8297, one window of 2,448 away, and 2 delivery windows a
+neighbour's vote away, with the state unchanged. The scripts from before the client gave
+exactly the same that day, so the change since November is the platform's. Production and
+the free trial agreed exactly too, embeddings included. Production served all 3,178 windows as batch did, every
+probability included, at a 312 ms median.
+
 So the pipeline and the platform are deterministic here. If your run gives
 different numbers, something differs in your data or setup, and the expected
 outputs above show at which stage.
@@ -592,7 +607,7 @@ outputs above show at which stage.
 | `prep/build_roles.py`, `prep/preflight_roles.py` | Stages 2 and 3 |
 | `prep/preflight_common.py`, `prep/acknowledged.py`, `prep/background.py` | the shared preflight report, kept FAILs (none here), `--background` |
 | `prep/archive_roles.py` | pack or unpack `data/roles/` (Git LFS) |
-| `fit/atai.py` | stdlib platform helpers: the project, packages, deployments and sessions, requests, uploads, polling |
+| `fit/atai.py` | platform helpers, on the official python client: the project, packages, deployments and sessions, requests, uploads, polling |
 | `fit/optimize.py` | Stage 4 |
 | `fit/test.py` | Stage 5 |
 | `fit/deliver.py` | Stage 6 |

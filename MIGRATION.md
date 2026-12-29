@@ -28,7 +28,7 @@ flowchart TB
     b3 --> b4["package<br/>models resolved once, no values"]
     b4 --> b5["deployment: batch"] --> b6["session over the files<br/><code>/events</code> <code>/results</code>"]
     b4 --> b7["deployment: serving<br/>holds a worker"] --> b8["session<br/><code>/query</code>"]
-    b3 -.->|"1-trial optimization,<br/>output_embeddings: true"| b9["embeddings blueprint"] --> b10["package → batch sessions (library)<br/>package → serving session (the app)"]
+    b3 -.->|"new blueprint,<br/>output_embeddings: true"| b9["embeddings blueprint"] --> b10["package → batch sessions (library)<br/>package → serving session (the app)"]
   end
   before ~~~ after
 ```
@@ -65,7 +65,7 @@ flowchart LR
     direction TB
     n1["a copy of <code>osm</code> in your project"]
     n2["pinned in Stage 4's optimization <code>overrides</code>"]
-    n3["an embeddings blueprint: a 1-trial optimization, promoted"]
+    n3["an embeddings blueprint, created from the promoted one"]
     n4["package"]
     n5["batch deployment + a session"]
     n6["serving deployment + a session"]
@@ -134,25 +134,23 @@ Statuses: package `building → ready | failed`; deployment `deploying → ready
 
 4. **Embeddings need their own blueprint.** The library view and the app need each
    window's embeddings, which an agent returns only with `output_embeddings: true`.
-   `fit/library_embeddings.py` now makes an embeddings blueprint: a 1-trial optimization
-   at Stage 5's trial's point (window, step, k, metric, weights) with the switch pinned,
-   then promoted. Its kNN is refitted, but embeddings depend only on the encoder and the
-   windowing: the view came out the same to within 1.4×10⁻⁵. The app's bridge serves the
+   `fit/library_embeddings.py` makes an embeddings blueprint from Stage 5's document
+   with the switch on (`POST /blueprints`): the same `aar_…` kNN, nothing refitted. The
+   free trial can't create blueprints (403), so there it is a 1-trial optimization at
+   Stage 5's trial's point (window, step, k, metric, weights), promoted: its kNN is
+   refitted, but embeddings depend only on the encoder and the windowing. The app's bridge serves the
    same blueprint, when it was made from the current Stage 5 blueprint.
 
 5. **Look blueprints up by id.** `GET /blueprints/{key}` resolves a key registered in a
    project only with `?project_id=`; the scripts and the bridge use the `blp_` id.
 
-6. **No admin-only calls.** Two calls that would need the org-admin role are avoided:
-   - `POST /blueprints` (registering an edited copy of a promoted blueprint, e.g. with
-     embeddings on) takes the admin role; the 1-trial optimization doesn't;
-   - choosing `blueprint_key` on promote can take it too, so `fit/test.py` and
-     `fit/library_embeddings.py` let the platform choose (`larco-qs-otr_<trial id>`);
-     `fit/test.py --blueprint-key` chooses one, for an admin.
+6. **No admin-only calls.** `POST /blueprints` takes a developer or admin key. Choosing
+   `blueprint_key` on promote can take the org-admin role, so `fit/test.py` lets the
+   platform choose (`larco-qs-otr_<trial id>`), unless you pass `--blueprint-key`.
 
 7. **A session's result `ref` is a root path.** `/sessions/{id}/results` returns
    `ref: "/api/files/<fil_…>/content"`, which already includes `/api`: resolve it against
-   the deployment root (`fit/atai.py`, `result_url`).
+   the deployment root (`fit/atai.py`, `read_result`).
 
 8. **Cleanup goes session, deployment, package.** Each holds the next. Cancel a session
    that is still going and stop a deployment that is still up before deleting them.
@@ -164,7 +162,7 @@ Statuses: package `building → ready | failed`; deployment `deploying → ready
 
 | File | Change |
 |---|---|
-| `fit/atai.py` | `base_blueprint()` (the project and its copy of `osm`), `create_package` and `package_ready`, `deploy` and `deployment_ready`, `open_session`, `wait_running`, `end`, `result_url` |
+| `fit/atai.py` | `base_blueprint()` (the project and its copy of `osm`), `create_package` and `package_ready`, `deploy` and `deployment_ready`, `open_session`, `wait_running`, `end`, `read_result` |
 | `fit/optimize.py` | optimize the project's copy; `data_columns`, `timestamp_column` (and `states`) pinned |
 | `fit/test.py` | an earlier promotion looked up by id |
 | `fit/deliver.py` | a package, one batch deployment, a session over the files; results through their ref |
@@ -183,6 +181,10 @@ Statuses: package `building → ready | failed`; deployment `deploying → ready
 | 7 | delivery macro-F1 | 0.7707 | 0.7707, per cycle too |
 | 8 | served against batch | 3,178/3,178 states, 448 ms median | 3,178/3,178 states (the same 2 windows a vote off), 389 ms median |
 | 9 | library view | 800 windows, 86% nearest their own state | the same, to within 3.1×10⁻⁵ |
+
+On 2026-12-28, on the official python client, Stages 4–9 ran again on production: the same
+test, delivered states and delivery score, all 3,178 windows served as in batch, and the
+app. Validation at k 5 was 0.8297, one window away (see the README's Results).
 
 ## Moving your own scripts
 

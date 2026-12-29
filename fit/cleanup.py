@@ -33,7 +33,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai import api_base, end, lifecycle_url, load_dotenv, request, same_deployment  # noqa: E402
+from atai import api_base, client, end, lifecycle_url, list_all, load_dotenv, request, same_deployment  # noqa: E402
 from optimize import OUT, log  # noqa: E402
 
 KINDS = ("sessions", "deployments", "packages")
@@ -45,14 +45,7 @@ def load(path):
 
 def listing(kind, **query):
     """Every id of a lifecycle list, paged."""
-    out, cursor = [], ""
-    q = "&".join(f"{k}={v}" for k, v in query.items())
-    while True:
-        page = request("GET", f"{lifecycle_url(kind)}?{q}&limit=1000{cursor}")
-        out += [r["id"] for r in page["data"]]
-        if not page.get("has_more"):
-            return out
-        cursor = f"&after={page['next_cursor']}"
+    return [r["id"] for r in list_all(getattr(client().agents, kind).list, **query)]
 
 
 def targets(packages, deployments_of, sessions_of):
