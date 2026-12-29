@@ -32,11 +32,10 @@ import json
 import os
 import sys
 import time
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from atai import (TERMINAL, api_base, deploy, deployment_ready, end, lifecycle_url, load_dotenv,  # noqa: E402
-                  open_session, ready_package, request, result_url, same_deployment)
+                  open_session, read_result, ready_package, request, results, same_deployment)
 from optimize import OUT, ROLES, log, upload_all  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prep"))
@@ -86,14 +85,6 @@ def time_range(path):
                 break
             window *= 4
     return to_ms(first.decode()), to_ms(last.decode())
-
-
-def fetch(ref):
-    """A result file, by its `ref`: a root path (`/api/files/<fil_…>/content`) or a URL."""
-    req = urllib.request.Request(result_url(ref))
-    req.add_header("Authorization", f"Bearer {os.environ['ATAI_API_KEY']}")
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        return resp.read().decode("utf-8", errors="replace")
 
 
 def stage5_blueprint():
@@ -185,11 +176,11 @@ def download(runs, ranges):
     """
     per_file, header, unmatched = {}, None, 0
     for r in runs:
-        for item in request("GET", lifecycle_url("sessions", r["session"]) + "/results").get("data") or []:
+        for item in results(r["session"]):
             status = artifact_status(item)
             if status is not None and status != "complete":
                 continue
-            body = list(csv.reader(io.StringIO(fetch(item["data"]["ref"]))))
+            body = list(csv.reader(io.StringIO(read_result(item["data"]["ref"]))))
             if not body:
                 continue
             if header is None:

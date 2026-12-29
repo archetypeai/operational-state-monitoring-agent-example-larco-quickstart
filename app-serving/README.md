@@ -75,8 +75,9 @@ recompute it, for instance after promoting another model:
 python fit/library_embeddings.py      # the embeddings blueprint, 4 batch sessions (3 at a time on the free trial), then the view
 ```
 
-It first makes the embeddings blueprint the bridge serves: a 1-trial optimization at
-Stage 5's trial's point with `output_embeddings: true`, then promoted. Then a package
+It first makes the embeddings blueprint the bridge serves: Stage 5's document with
+`output_embeddings: true`, the same kNN (on the free trial, a 1-trial optimization at
+Stage 5's trial's point, promoted). Then a package
 of it, one batch deployment and a session per library file. The ids go in
 `fit/out/library_state.json`, so a rerun resumes, and `python fit/cleanup.py --yes`
 deletes the sessions, deployment and package (it keeps the embeddings blueprint).

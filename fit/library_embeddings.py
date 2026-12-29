@@ -11,9 +11,10 @@ same encoder, on the same windows, with `output_embeddings: true`, returns each
 window's 9 x 768 Omega embedding (800 windows in all, 200 a state).
 
 A package runs a blueprint exactly as promoted and can't turn an output on, so this
-first makes a blueprint that has it on: a 1-trial optimization at Stage 5's trial's
-point (window, step, k, metric, weights), on the same library and validation files,
-with `output_embeddings: true` pinned, then promoted. Its kNN is refitted, but the
+first makes a blueprint that has it on, created from Stage 5's document with
+`output_embeddings: true`: the same fitted kNN. The free trial can't create blueprints:
+there it is a 1-trial optimization at Stage 5's trial's point (window, step, k, metric,
+weights), on the same library and validation files, promoted. Its kNN is refitted, but the
 embeddings depend only on the encoder and the windowing, so they are Stage 5's. Then a
 package of it, one batch deployment and a session per library file. app-serving/'s
 bridge serves the same blueprint, for its live embedding trail.
@@ -42,10 +43,10 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai import (TERMINAL, agents, api_base, deploy, deployment_ready, free_trial, lifecycle_url,  # noqa: E402
-                  list_trials, load_dotenv, open_session, ready_package, request, same_deployment,
+from atai import (TERMINAL, agents, api_base, deploy, deployment_ready, derive, free_trial, lifecycle_url,  # noqa: E402
+                  list_trials, load_dotenv, open_session, read_result, ready_package, request, results, same_deployment,
                   trial_setting, wait_optimization)
-from deliver import END_SLACK_MS, OUTPUT_WAIT_S, fetch, time_range, to_ms  # noqa: E402
+from deliver import END_SLACK_MS, OUTPUT_WAIT_S, time_range, to_ms  # noqa: E402
 from optimize import OUT, ROLES, log, pinned_values, upload_all  # noqa: E402
 from test import blueprint as promote  # noqa: E402
 
@@ -58,11 +59,19 @@ VIEW = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 
 
 def embeddings_blueprint(test, state, save):
-    """{id, key} of a blueprint at Stage 5's trial's point with output_embeddings on: a 1-trial
-    optimization in the project, then promoted. Resumable through `state`."""
+    """{id, key} of Stage 5's blueprint with output_embeddings on, created from its document; where
+    that is refused (the free trial), a 1-trial optimization at its trial's point, then promoted.
+    Resumable through `state`."""
     if state.get("embeddings_blueprint"):
         return state["embeddings_blueprint"]
     if not state.get("embeddings_optimization"):
+        src = test["blueprint"]
+        emb = derive(src, {"output_embeddings": True}, f"{src['key']}-emb", f"OSM LARCO quickstart, embeddings on ({src['key']})",
+                     f"{src['key']}'s kNN and values with output_embeddings: true, for app-serving.", log)
+        if emb:
+            state.update({"endpoint": api_base(), "blueprint": src["key"], "embeddings_blueprint": emb})
+            save()
+            return emb
         opt, tid = test["model"]["optimization"], test["model"]["trial"]
         w, st, k, metric, weights = trial_setting(next(t for t in list_trials(opt) if t["id"] == tid))
         base = json.load(open(os.path.join(OUT, "project_state.json")))["base"]
@@ -100,8 +109,8 @@ def embeddings_blueprint(test, state, save):
 def outputs(session):
     """The session's output rows, header first, from every result file it wrote."""
     rows, header = [], None
-    for item in request("GET", lifecycle_url("sessions", session) + "/results").get("data") or []:
-        body = list(csv.reader(fetch(item["data"]["ref"]).splitlines()))
+    for item in results(session):
+        body = list(csv.reader(read_result(item["data"]["ref"]).splitlines()))
         if body:
             header = header or body[0]
             rows += body[1:]
